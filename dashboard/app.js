@@ -1,4 +1,4 @@
-// Token Launch Radar Dashboard (radar-4-eb) — offline UI & live parity audit.
+// Token Launch Radar Dashboard (radar-6-eb) — offline UI & live parity audit.
 (function () {
 'use strict';
 const D = window.RADAR, M = window.TokenRadarModel;
@@ -11,6 +11,7 @@ const fmtP = (n) => (n == null || !isFinite(n) ? 'n/a' : `${n > 0 ? '+' : ''}${n
 const fmtA = (d) => (d == null ? 'unlisted' : d >= 365 ? `${(d / 365).toFixed(1)}y` : `${Math.round(d)}d`);
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const med = (a) => { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+const chStr = (cs) => cs.slice(0, 3).join(', ') || 'multi';
 
 function el(t, a, ...ch) {
   const n = document.createElement(t);
@@ -28,10 +29,10 @@ const div = (cls, ...ch) => el('div', { class: cls }, ...ch);
 const sp = (cls, text) => el('span', { class: cls, text });
 const td = (text, cls) => el('td', { class: cls || null, text });
 const tr = (...c) => el('tr', null, ...c);
-const kvs = (arr, sty) => el('div', { class: 'kv-grid', style: sty || null }, arr.map(([k, v, c]) => div('kv', el('span', { text: k }), el('b', { class: c || null, text: v }))));
-const tbl = (heads, rows, cls) => div('table-wrap', el('table', { class: cls || null }, el('thead', null, tr(...heads.map((h) => (typeof h === 'string' ? el('th', { text: h }) : h)))), el('tbody', null, rows)));
-const vCls = (v) => (v.startsWith('HIGH') ? 'v-hc' : v.startsWith('POSITIVE') ? 'v-pos' : v.startsWith('LOW') ? 'v-low' : 'v-skip');
-const vShort = (v) => (v.startsWith('HIGH') ? 'HIGH-CONVICTION' : v.startsWith('POSITIVE') ? 'POSITIVE $/HR' : v.startsWith('LOW') ? 'LOW-GAS ONLY' : 'SKIP -EV');
+const kvs = (a) => div('kv-grid', ...a.map(([k, v, c]) => div('kv', el('span', { text: k }), el('b', { class: c || null, text: v }))));
+const tbl = (h, r, c) => div('table-wrap', el('table', { class: c || null }, el('thead', null, tr(...h.map((x) => (typeof x === 'string' ? el('th', { text: x }) : x)))), el('tbody', null, r)));
+const vCls = (v) => (v[0] === 'H' ? 'v-hc' : v[0] === 'P' ? 'v-pos' : v[0] === 'O' || v[0] === 'L' ? 'v-low' : 'v-skip');
+const vShort = (v) => (v[0] === 'H' ? 'HIGH-CONVICTION' : v[0] === 'P' ? 'POSITIVE $/HR' : v[0] === 'O' ? 'OUTFLOW CAUTION' : v[0] === 'L' ? 'LOW-GAS ONLY' : 'SKIP -EV');
 const tierTag = (r) => sp(`tag ${r.tier === 'watchlist' ? 'tag-wl' : r.tier === 'sub_protocol' ? 'tag-sub' : 'tag-early'}`, r.tier === 'watchlist' ? 'WL' : r.tier === 'sub_protocol' ? 'SUB >=50M' : 'EARLY');
 const decBadge = (d) => sp(`tag ${d === 'KEPT' ? 'tag-wl' : d === 'PRUNED' ? 'tag-early' : 'tag-sub'}`, d);
 
@@ -90,7 +91,7 @@ function renderToolbar(cnt) {
       fld('Tier', div('seg', segB('tier', 'all', 'All'), segB('tier', 'watchlist', `WL (${D.watchlist_size})`), segB('tier', 'sub_protocol', `Sub (${D.sub_protocol_size})`), segB('tier', 'early', `Early (${D.early_size})`))),
       fld('Category', sel('cat-s', st.cat, [['all', 'All categories'], ...cats.map((c) => [c, c])], (v) => { st.cat = v; }), 'cat-s'),
       fld('Chain', sel('ch-s', st.chain, [['all', 'All chains'], ...chains.slice(0, 35).map((c) => [c, `${c} (${chC[c]})`])], (v) => { st.chain = v; }), 'ch-s'),
-      fld('Verdict', sel('ver-s', st.ver, [['all', 'All verdicts'], ...['HIGH-CONVICTION FARM', 'POSITIVE $/HR', 'LOW-GAS ONLY', 'SKIP — COSTS EXCEED EV'].map((v) => [v, vShort(v)])], (v) => { st.ver = v; }), 'ver-s'),
+      fld('Verdict', sel('ver-s', st.ver, [['all', 'All verdicts'], ...['HIGH-CONVICTION FARM', 'POSITIVE $/HR', 'OUTFLOW CAUTION', 'LOW-GAS ONLY', 'SKIP — COSTS EXCEED EV'].map((v) => [v, vShort(v)])], (v) => { st.ver = v; }), 'ver-s'),
       fld('Search', el('input', { type: 'search', id: 'q-in', placeholder: 'Filter...', value: st.q, oninput: (e) => { st.q = e.target.value; writeHash(); render(); } }), 'q-in'),
       div('toolbar-right', sp('sub num', `${cnt}/${D.board_size}`), isDirty() ? el('button', { type: 'button', class: 'btn-ghost', text: 'Reset', onclick: resetFilters }) : null)
     ] : null
@@ -109,7 +110,7 @@ function renderBoard(list) {
     [sortH('implied', 'Rank'), sortH('name', 'Protocol (Records No Token)'), sortH('tvl', 'TVL'), sortH('growth', '7d Flow'), sortH('age', 'Age'), sortH('implied', 'Implied Value'), sortH('odds', 'Peer Rate'), 'Exec Chain', sortH('per_hr', 'Farm $/hr & Verdict')],
     rows.map((r) => el('tr', { 'data-selected': st.sel === r.slug ? 'true' : 'false', tabindex: '0', onclick: () => openDrawer(r.slug), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openDrawer(r.slug); } } },
       td(`#${r.rank}`, 'num'),
-      el('td', null, div('proto-title', el('span', { text: r.name }), tierTag(r), r.has_live_sibling ? sp('tag tag-sib', 'SIBLING') : null), sp('sub', `${r.category} · ${r.chains.slice(0, 3).join(', ') || 'multi'}`)),
+      el('td', null, div('proto-title', el('span', { text: r.name }), tierTag(r), r.has_live_sibling ? sp('tag tag-sib', 'SIBLING') : null), sp('sub', `${r.category} · ${chStr(r.chains)}`)),
       td(fmtU(r.tvl_usd), 'num'),
       td(fmtP(r.change_7d), `num ${r.change_7d == null ? 'muted' : r.change_7d >= 0 ? 'pos' : 'neg'}`),
       td(fmtA(r.age_days), 'num'),
@@ -140,7 +141,7 @@ function renderAudit() {
 function openDrawer(slug) {
   const row = D.rows.find((r) => r.slug === slug); if (!row) return;
   st.sel = slug; writeHash(); drawer.textContent = '';
-  const vM = { w: D.model.w1, catAdj: D.model.cat_adj, termKeys: D.model.value_terms }, oM = { w: D.model.w2, catRates: D.model.cat_rates, globalRate: D.model.global_token_rate, termKeys: D.model.odds_terms };
+  const dm = D.model, vM = { w: dm.w1, catAdj: dm.cat_adj, termKeys: dm.value_terms }, oM = { w: dm.w2, catRates: dm.cat_rates, globalRate: dm.global_token_rate, termKeys: dm.odds_terms };
   const recV = M.scoreRowValue(row, D.as_of, vM), recO = Math.round(M.scoreRowOdds(row, D.as_of, oM) * 1e6) / 1e6;
   const plan = M.buildCostedFarmPlan(row, recV.implied_value_usd, recO, D.as_of), exact = recV.implied_value_usd === row.implied_value_usd && plan.net_per_hr === row.farm_per_hr;
   const peers = D.live.filter((l) => l.category === row.category && l.mcap_usd > 0).sort((a, b) => Math.abs(Math.log10(a.tvl_usd) - Math.log10(row.tvl_usd)) - Math.abs(Math.log10(b.tvl_usd) - Math.log10(row.tvl_usd))).slice(0, 4);
@@ -153,15 +154,16 @@ function openDrawer(slug) {
   drawer.appendChild(el('section', { class: 'd-sec' }, el('h3', { text: 'What Moves This Valuation (fitHeldOutValueModel)' }),
     kvs([['Sealed TVL / 7d', `${fmtU(row.tvl_usd)} (${fmtP(row.change_7d)})`], ['Age / Sibling', `${fmtA(row.age_days)} · ${row.has_live_sibling ? 'Live Sibling' : 'Clean'}`],
       ['Cond. MCap', `${fmtU(recV.implied_value_usd)} (${fmtU(row.tvl_usd * 0.25)} 0.25x)`], ['Peer Rate (Sep.)', `${(recO * 100).toFixed(1)}%`],
-      ['+10% TVL Elast.', `+${((1.1 ** D.model.w1[1] - 1) * 100).toFixed(1)}% value`], ['Parity Check', exact ? 'EXACT ($0 diff)' : 'DIFF', exact ? 'pos' : 'neg']]),
-    div('f-grid', ...[['Anchor', fmtU(10 ** f.base)], ['TVL', mult(f.log10_tvl)], ['Age', mult(f.log10_age)], ['Multi', mult(f.is_multi)], ['EB Cat', mult(f.eb_cat)]].map(([k, v]) => div('fbox', el('span', { text: k }), el('b', { text: v }))))
+      ['+10% TVL Elast.', `+${((1.1 ** dm.w1[1] - 1) * 100).toFixed(1)}% value`], ['Parity Check', exact ? 'EXACT ($0 diff)' : 'DIFF', exact ? 'pos' : 'neg']]),
+    div('f-grid', ...[['Anchor', fmtU(10 ** f.base)], ['TVL', mult(f.log10_tvl)], ['Age', mult(f.log10_age)], ['Multi', mult(f.is_multi)], ['EB Cat', mult(f.eb_cat)]].map(([k, v]) => div('fbox', el('span', { text: k }), el('b', { text: v })))),
+    el('p', { class: 'sub', style: 'margin-top:5px', text: `Stage 1: TVL + Age + Multi + EB Cat (7d Flow pruned); Stage 2 Odds: keeps 7d Flow (${fmtP(row.change_7d)}) + Unlisted + Chains.` })
   ));
   if (peers.length) drawer.appendChild(el('section', { class: 'd-sec' }, el('h3', { text: `Nearest Tokenized Comps (${row.category})` }),
     tbl(['Peer', 'TVL', 'MCap', 'MCap/TVL'], peers.map((p) => tr(el('td', null, el('b', { text: p.name }), sp('sub', ` (${p.symbol || 'TKN'})`)), td(fmtU(p.tvl_usd), 'num'), td(fmtU(p.mcap_usd), 'num'), td(p.mcap_tvl != null ? `${p.mcap_tvl.toFixed(2)}x` : 'n/a', 'num'))), 'mini-table')));
   drawer.appendChild(el('section', { class: 'd-sec' }, el('h3', { text: `Dated Costed Farm Plan (buildCostedFarmPlan · ${plan.verdict})` }),
     kvs([['Capital / Chain', `$${plan.capital_usd} on ${plan.exec_chain}`], ['Gas + Opp Cost', `$${plan.total_cost_usd.toFixed(2)} ($${plan.total_gas_usd.toFixed(2)} gas)`],
-      ['Hours / Wallets', `${plan.active_hours.toFixed(2)}h · ~${plan.est_farmers.toLocaleString('en-US')}`], ['Net EV & $/hr', `${fSgn(plan.net_ev_usd)} (${fSgn(plan.net_per_hr)}/hr)`, plan.net_ev_usd >= 0 ? 'pos' : 'neg']], 'margin-bottom:6px'),
-    el('ol', { class: 'steps' }, plan.steps.map((s) => { const i = s.indexOf(' Cost: '); return el('li', null, el('span', { text: i >= 0 ? s.slice(0, i) : s }), i >= 0 ? sp('meta', s.slice(i + 1)) : null); }))));
+      ['Hours / Wallets', `${plan.active_hours.toFixed(2)}h · ~${plan.est_farmers.toLocaleString('en-US')}`], ['Net EV & $/hr', `${fSgn(plan.net_ev_usd)} (${fSgn(plan.net_per_hr)}/hr)`, plan.net_ev_usd >= 0 ? 'pos' : 'neg']]),
+    el('ol', { class: 'steps', style: 'margin-top:6px' }, plan.steps.map((s) => { const i = s.indexOf(' Cost: '); return el('li', null, el('span', { text: i >= 0 ? s.slice(0, i) : s }), i >= 0 ? sp('meta', s.slice(i + 1)) : null); }))));
   if (typeof drawer.showModal === 'function') { if (!drawer.open) drawer.showModal(); } else drawer.setAttribute('open', '');
 }
 
@@ -172,20 +174,21 @@ function render() {
   const leg = (items) => items.map(([c, t]) => el('span', null, el('i', { style: `background:${c}` }), t));
   const miniAbl = D.ablation.value.filter((r) => !['Unlisted Age Flag', 'log2(1+chains)'].some((x) => r.step.includes(x)));
 
+  const w = D.watchlist_size, sb = D.sub_protocol_size, er = D.early_size, ex = D.excluded_size, lv = D.live_total_all;
   root.textContent = '';
   root.appendChild(div('shell',
     el('header', { class: 'topbar' }, div('brand', sp('dot', ''), sp('brand-name', `TOKEN LAUNCH RADAR // ${D.model.version.toUpperCase()}`)),
-      div('pills', pill(1, `WL ${D.watchlist_size}/${D.watchlist_size}`), pill(1, `758 Partition: ${par.sum758}/${D.total_protocols}`), pill(1, par.mismatches === 0 ? `verifySnapshotParity: ${par.total}/${par.total} ($0 diff)` : `Diffs: ${par.mismatches}`), pill(0, `${D.as_of} · Offline`))),
+      div('pills', pill(1, `WL ${w}/${w}`), pill(1, `758 Partition: ${par.sum758}/${D.total_protocols}`), pill(1, par.mismatches === 0 ? `verifySnapshotParity: ${par.total}/${par.total} ($0 diff)` : `Diffs: ${par.mismatches}`), pill(0, `${D.as_of} · Offline`))),
     el('section', { class: 'strip-758' },
-      div('bar-758', ...[[D.watchlist_size, '#15803d'], [D.sub_protocol_size, '#1d4ed8'], [D.early_size, '#b45309'], [D.excluded_size, '#9ca3af'], [D.live_total_all, '#cbd5e1']].map(([n, c]) => el('span', { style: `width:${pct(n)};background:${c}` }))),
-      div('legend-758', ...leg([['#15803d', `${D.watchlist_size} Watchlist`], ['#1d4ed8', `${D.sub_protocol_size} Sub >=$50M`], ['#b45309', `${D.early_size} Early <$50M`], ['#9ca3af', `${D.excluded_size} Excl CEX/Bridge/LST/Ver`], ['#cbd5e1', `${D.live_total_all} Live = ${D.total_protocols}`]]))),
+      div('bar-758', ...[[w, '#15803d'], [sb, '#1d4ed8'], [er, '#b45309'], [ex, '#9ca3af'], [lv, '#cbd5e1']].map(([n, c]) => el('span', { style: `width:${pct(n)};background:${c}` }))),
+      div('legend-758', ...leg([['#15803d', `${w} Watchlist`], ['#1d4ed8', `${sb} Sub >=$50M`], ['#b45309', `${er} Early <$50M`], ['#9ca3af', `${ex} Excl CEX/Bridge/LST/Ver`], ['#cbd5e1', `${lv} Live = ${D.total_protocols}`]]))),
     st.tab === 'pre-token' && isDirty() ? el('section', { class: 'slice-bar' },
-      el('b', { text: `Filtered Slice (${list.length}/${D.board_size})` }),
-      div('slice-stats', sp('', `Med Imp: ${fmtU(med(list.map((r) => r.implied_value_usd)))}`), sp('', `Med $/hr: +$${med(list.map((r) => r.farm_per_hr)).toFixed(0)}/hr`), sp('', `TVL: ${fmtU(list.reduce((s, r) => s + r.tvl_usd, 0))}`), sp('', `High-Conv: ${list.filter((r) => r.farm_verdict.startsWith('HIGH')).length}`))
+      el('b', { text: `Filtered Slice (${list.length} of ${D.board_size})` }),
+      div('slice-stats', sp('', `Med Implied: ${fmtU(med(list.map((r) => r.implied_value_usd)))}`), sp('', `Med $/hr: +$${med(list.map((r) => r.farm_per_hr)).toFixed(0)}/hr`), sp('', `TVL: ${fmtU(list.reduce((s, r) => s + r.tvl_usd, 0))}`), sp('', `High-Conv: ${list.filter((r) => r.farm_verdict.startsWith('HIGH')).length}`))
     ) : st.tab === 'pre-token' ? [
       el('section', { class: 'hero' },
-        el('div', null, el('h1', { text: `${D.board_size} Unrecorded-Token Protocols Ranked by Conditional Value` }), el('p', { text: `Protocols record no token in DefiLlama (${D.as_of}). implied_value_usd = conditional MCap; Peer Rate is separate.` })),
-        div('kpis', ...[['Radar Board', String(D.board_size), `${D.watchlist_size} WL · ${D.sub_protocol_size} Sub · ${D.early_size} Early`], ['#1 Cond. MCap', fmtU(t1.implied_value_usd), `${t1.name} (${Math.round(t1.token_odds * 100)}%)`], ['5-Fold Med Err', `${v.cv5_model_med_err.toFixed(2)}x`, `vs 0.25x (${v.cv5_starter_med_err.toFixed(2)}x)`], ['Farm Verdicts', `${hc} High-Conv`, `${sk} Negative-EV Skips`]].map(([k, b, s]) => div('kpi', el('span', { text: k }), el('b', { text: b }), el('small', { text: s }))))),
+        el('div', null, el('h1', { text: `${D.board_size} Unrecorded-Token Protocols Ranked by Conditional Value` }), el('p', { text: `Protocols record no token in DefiLlama (${D.as_of}). implied_value_usd models conditional MCap; Peer Rate is separate.` })),
+        div('kpis', ...[['Radar Board', String(D.board_size), `${D.watchlist_size} WL · ${D.sub_protocol_size} Sub · ${D.early_size} Early`], ['#1 Cond. MCap', fmtU(t1.implied_value_usd), `${t1.name} (${Math.round(t1.token_odds * 100)}%)`], ['5-Fold Med. Err', `${v.cv5_model_med_err.toFixed(2)}x`, `vs 0.25x TVL (${v.cv5_starter_med_err.toFixed(2)}x)`], ['Farm Verdicts', `${hc} High-Conv`, `${sk} Negative-EV Skips`]].map(([k, b, s]) => div('kpi', el('span', { text: k }), el('b', { text: b }), el('small', { text: s }))))),
       el('section', { class: 'analytics' },
         div('card',
           div('card-head', el('h2', { text: 'Two-Holdout Ablation Proof (Keep iff BOTH Improve)' }), sp('sub', `Stage 2 AUC ${v.odds_cv5_auc.toFixed(3)} (n=${v.n_odds_universe})`)),
@@ -197,8 +200,8 @@ function render() {
     ] : null,
     renderToolbar(list.length),
     st.tab === 'pre-token' ? renderBoard(list)
-      : st.tab === 'live' ? div('panel', tbl(['Ticker', 'Live Token Protocol (Separated)', 'TVL', 'Actual MCap', 'MCap/TVL', 'Model Fit', 'Fit/Actual'], D.live.map((r) => tr(td(r.symbol || 'TKN', 'num'), el('td', null, el('b', { text: r.name }), div('sub', `${r.category} · ${r.chains.slice(0, 3).join(', ') || 'multi'}`)), td(fmtU(r.tvl_usd), 'num'), td(fmtU(r.mcap_usd), 'num'), td(r.mcap_tvl != null ? `${r.mcap_tvl.toFixed(2)}x` : 'n/a', 'num'), td(fmtU(r.model_mcap_usd), 'num'), td(r.mcap_usd ? `${(r.model_mcap_usd / r.mcap_usd).toFixed(2)}x` : 'n/a', 'num')))))
-      : st.tab === 'excluded' ? div('panel', tbl(['Excluded Protocol', 'Category', 'Chains', 'TVL', 'Rule'], D.excluded.map((r) => tr(el('td', null, el('b', { text: r.name }), div('sub', r.slug)), td(r.category), td(r.chains.slice(0, 3).join(', ') || 'multi'), td(fmtU(r.tvl_usd), 'num'), el('td', null, sp('tag tag-sib', r.reason))))))
+      : st.tab === 'live' ? div('panel', tbl(['Ticker', 'Live Token Protocol (Separated)', 'TVL', 'Actual MCap', 'MCap/TVL', 'Model Fit', 'Fit/Actual'], D.live.map((r) => tr(td(r.symbol || 'TKN', 'num'), el('td', null, el('b', { text: r.name }), div('sub', `${r.category} · ${chStr(r.chains)}`)), td(fmtU(r.tvl_usd), 'num'), td(fmtU(r.mcap_usd), 'num'), td(r.mcap_tvl != null ? `${r.mcap_tvl.toFixed(2)}x` : 'n/a', 'num'), td(fmtU(r.model_mcap_usd), 'num'), td(r.mcap_usd ? `${(r.model_mcap_usd / r.mcap_usd).toFixed(2)}x` : 'n/a', 'num')))))
+      : st.tab === 'excluded' ? div('panel', tbl(['Excluded Protocol', 'Category', 'Chains', 'TVL', 'Rule'], D.excluded.map((r) => tr(el('td', null, el('b', { text: r.name }), div('sub', r.slug)), td(r.category), td(chStr(r.chains)), td(fmtU(r.tvl_usd), 'num'), el('td', null, sp('tag tag-sib', r.reason))))))
       : renderAudit()
   ));
   root.setAttribute('aria-busy', 'false');

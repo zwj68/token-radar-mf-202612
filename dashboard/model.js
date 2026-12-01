@@ -1,4 +1,4 @@
-// Empirical Token Launch Radar Engine (radar-4-eb) — zero external URLs/deps.
+// Empirical Token Launch Radar Engine (radar-6-eb) — zero external URLs/deps.
 // Shared identically by main.ts (Node 22+) and offline browser dashboard (app.js).
 // Language rule: DefiLlama's index is not proof; protocols "record no token".
 (function (root, factory) {
@@ -7,7 +7,7 @@ if (typeof module === 'object' && module.exports) module.exports = api;
 root.TokenRadarModel = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, () => {
 'use strict';
-const MODEL_VERSION = 'radar-5-eb', DAY_MS = 86400000, EB_VAL_K = 30, EB_ODD_K = 40;
+const MODEL_VERSION = 'radar-6-eb', DAY_MS = 86400000, EB_VAL_K = 30, EB_ODD_K = 40;
 const VER_RE = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/, WRAP_RE = /\b(wrapped|staked|staking)\b/i;
 const INFRA = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC']);
 const GENERIC = new Set('defi protocol finance swap vault yield pool staking liquid bridge chain labs network capital markets market money trade perps exchange wrapped staked coin token dollar global core prime basis onchain'.split(' '));
@@ -19,6 +19,7 @@ const r2 = (n) => Math.round(n * 100) / 100, r4 = (n) => Math.round(n * 1e4) / 1
 const dot = (w, x) => w.reduce((s, wi, i) => s + wi * x[i], 0);
 const hasTok = (p) => p.mcap_usd !== null || p.gecko_id !== null || p.symbol !== null;
 const hasTicker = (p) => p.gecko_id !== null || p.symbol !== null;
+const catOf = (p) => p.category || 'Other';
 
 const ageDays = (asOf, listed) => {
   if (!listed) return null;
@@ -39,7 +40,7 @@ const slugHashNoise = (p) => {
 
 const exclRule = (p) => p.category === 'CEX' ? 'CEX custody'
   : INFRA.has(p.category) ? `Infra (${p.category})`
-  : VER_RE.test(p.name) ? 'Versioned'
+  : VER_RE.test(p.name) ? 'Versioned release'
   : WRAP_RE.test(p.name) ? 'Wrapped/staked' : null;
 
 const median = (a) => {
@@ -75,10 +76,7 @@ function fitHuberRidge(X, y, lams, delta) {
   let w = new Array(k).fill(0);
   for (let it = 0; it < (delta > 0 ? 12 : 1); it++) {
     const A = zDiag(lams), b = new Array(k).fill(0);
-    for (let n = 0; n < X.length; n++) for (let i = 0; i < k; i++) {
-      b[i] += wt[n] * X[n][i] * y[n];
-      for (let j = 0; j < k; j++) A[i][j] += wt[n] * X[n][i] * X[n][j];
-    }
+    for (let n = 0; n < X.length; n++) for (let i = 0; i < k; i++) { b[i] += wt[n] * X[n][i] * y[n]; for (let j = 0; j < k; j++) A[i][j] += wt[n] * X[n][i] * X[n][j]; }
     w = solveLin(A, b);
     if (delta > 0) for (let n = 0; n < X.length; n++) { const r = Math.abs(y[n] - dot(w, X[n])); wt[n] = r <= delta ? 1 : delta / r; }
   }
@@ -91,10 +89,7 @@ function fitLogReg(X, y, lams) {
     const g = new Array(k).fill(0), H = zDiag(lams);
     for (let n = 0; n < X.length; n++) {
       const pi = 1 / (1 + Math.exp(-clamp(dot(w, X[n]), -20, 20))), wt = pi * (1 - pi) + 1e-6;
-      for (let i = 0; i < k; i++) {
-        g[i] += (pi - y[n]) * X[n][i];
-        for (let j = 0; j < k; j++) H[i][j] += wt * X[n][i] * X[n][j];
-      }
+      for (let i = 0; i < k; i++) { g[i] += (pi - y[n]) * X[n][i]; for (let j = 0; j < k; j++) H[i][j] += wt * X[n][i] * X[n][j]; }
     }
     for (let i = 0; i < k; i++) g[i] += lams[i] * w[i];
     const step = solveLin(H, g);
@@ -142,7 +137,7 @@ const VAL_TERMS = [
   { key: 'log10_age', label: 'log10(1+age) - 2.5', lam: 20, fn: (p, a) => Math.log10(1 + (ageDays(a, p.listed_at) ?? 365)) - 2.5 },
   { key: 'is_multi', label: 'Multi-chain (>1)', lam: 60, fn: (p) => (p.chains.length > 1 ? 1 : 0) },
   { key: 'eb_cat', label: 'EB Category (k=30)', lam: 0, eb: 1 },
-  { key: 'change_7d', label: '7d TVL Flow', lam: 100, fn: (p) => clamp(p.change_7d ?? 0, -40, 80) / 100 },
+  { key: 'change_7d', label: '7d TVL Flow (tanh)', lam: 10, fn: (p) => Math.tanh((p.change_7d ?? 0) / 25) },
   { key: 'no_age', label: 'Unlisted Age Flag', lam: 60, fn: (p, a) => (ageDays(a, p.listed_at) === null ? 1 : 0) },
   { key: 'log2_chains', label: 'log2(1+chains)', lam: 60, fn: (p) => Math.log2(1 + Math.max(1, p.chains.length)) - 1.5 },
   { key: 'noise_ctrl', label: 'Noise Control (hash)', lam: 20, fn: (p) => slugHashNoise(p) }
@@ -169,15 +164,15 @@ function fitHeldOutValueModel(train, asOf, keys) {
   const w = fitHuberRidge(X, y, lams, 1.0), catAdj = {};
   if (keys.includes('eb_cat')) {
     const bc = {};
-    train.forEach((p, i) => (bc[p.category || 'Other'] = bc[p.category || 'Other'] || []).push(clamp(y[i] - dot(w, X[i]), -1.5, 1.5)));
-    Object.entries(bc).forEach(([c, arr]) => { catAdj[c] = arr.reduce((a, b) => a + b, 0) / (arr.length + EB_VAL_K); });
+    train.forEach((p, i) => (bc[catOf(p)] = bc[catOf(p)] || []).push(clamp(y[i] - dot(w, X[i]), -1.5, 1.5)));
+    Object.entries(bc).forEach(([c, a]) => { catAdj[c] = a.reduce((s, v) => s + v, 0) / (a.length + EB_VAL_K); });
   }
   return { w, catAdj, termKeys: [...keys] };
 }
 
 // Compute conditional implied launch value (does NOT multiply by token_odds).
 function scoreRowValue(p, asOf, mod) {
-  const defs = activeValDefs(mod.termKeys), feats = defs.map((t) => t.fn(p, asOf)), adj = mod.catAdj[p.category || 'Other'] || 0;
+  const defs = activeValDefs(mod.termKeys), feats = defs.map((t) => t.fn(p, asOf)), adj = mod.catAdj[catOf(p)] || 0;
   const factors = { base: r4(mod.w[0]) };
   defs.forEach((t, i) => { factors[t.key] = r4(mod.w[i + 1] * feats[i]); });
   factors.eb_cat = r4(adj);
@@ -189,7 +184,7 @@ function oddVec(p, a, keys, catRates, gRate) {
   const gl = Math.log(gRate / (1 - gRate)), v = [1];
   ODD_TERMS.forEach((t) => {
     if (!keys.includes(t.key)) return;
-    if (t.catLogit) { const r = clamp(catRates[p.category || 'Other'] ?? gRate, 0.02, 0.98); v.push(Math.log(r / (1 - r)) - gl); }
+    if (t.catLogit) { const r = clamp(catRates[catOf(p)] ?? gRate, 0.02, 0.98); v.push(Math.log(r / (1 - r)) - gl); }
     else v.push(t.fn(p, a));
   });
   return v;
@@ -198,7 +193,7 @@ function oddVec(p, a, keys, catRates, gRate) {
 // Fit Stage 2 Peer Token Record Odds via L2 Ridge Logistic Regression + EB category priors.
 function fitPeerTokenRecordOdds(train, asOf, keys) {
   const y = train.map((p) => (hasTicker(p) ? 1 : 0)), gRate = clamp(y.reduce((a, b) => a + b, 0) / Math.max(1, y.length), 0.02, 0.98), bc = {};
-  train.forEach((p, i) => (bc[p.category || 'Other'] = bc[p.category || 'Other'] || []).push(y[i]));
+  train.forEach((p, i) => (bc[catOf(p)] = bc[catOf(p)] || []).push(y[i]));
   const catRates = {};
   Object.entries(bc).forEach(([c, arr]) => { catRates[c] = clamp((arr.reduce((a, b) => a + b, 0) + EB_ODD_K * gRate) / (arr.length + EB_ODD_K), 0.02, 0.98); });
   const lams = [0, ...ODD_TERMS.filter((t) => keys.includes(t.key)).map((t) => t.lam)];
@@ -248,29 +243,31 @@ function splitCohorts(arr) {
   return { med, coA, coB, uA: coA.concat(undat.filter((_, i) => i % 2 === 0)), uB: coB.concat(undat.filter((_, i) => i % 2 === 1)) };
 }
 
+function stepGate(terms, init, evalFn, passFn, rowFn) {
+  let kept = [], prev = evalFn(kept);
+  const rows = [...init(prev)];
+  terms.forEach((t) => {
+    const cand = [...kept, t.key], nxt = evalFn(cand), keep = passFn(nxt, prev);
+    rows.push(rowFn(`+ ${t.label}`, keep ? 'KEPT' : 'PRUNED', nxt.t1, nxt.t2));
+    if (keep) { kept = cand; prev = nxt; }
+  });
+  return { kept, prev, rows };
+}
+
 // Dual-holdout forward stepwise feature gate: retain a term iff it improves BOTH Test 1 & Test 2.
 function ablateTwoHoldouts(mcapComps, oddsUniverse, asOf) {
   const cS = splitCohorts(mcapComps), oS = splitCohorts(oddsUniverse);
-  let keptV = [], prevV = evalVal(mcapComps, cS.coA, cS.coB, asOf, keptV);
   const vRow = (step, decision, t1, t2) => ({ step, decision, t1_rmse: r4(t1.rmse), t1_hub: r4(t1.huber), t2_rmse: r4(t2.rmse), t2_hub: r4(t2.huber) });
-  const valAbl = [vRow('Starter 0.25x TVL', 'BASELINE', prevV.t1Sta, prevV.t2Sta), vRow('Intercept Only', 'BASE', prevV.t1, prevV.t2)];
-  VAL_TERMS.forEach((t) => {
-    const cand = [...keptV, t.key], nxt = evalVal(mcapComps, cS.coA, cS.coB, asOf, cand);
-    const keep = nxt.t1.huber < prevV.t1.huber - 1e-5 && nxt.t1.rmse <= prevV.t1.rmse + 1e-5 && nxt.t2.huber < prevV.t2.huber - 1e-5 && nxt.t2.rmse <= prevV.t2.rmse + 1e-5;
-    valAbl.push(vRow(`+ ${t.label}`, keep ? 'KEPT' : 'PRUNED', nxt.t1, nxt.t2));
-    if (keep) { keptV = cand; prevV = nxt; }
-  });
-  let keptO = [], prevO = evalOdd(oddsUniverse, oS.uA, oS.uB, asOf, keptO);
+  const vRes = stepGate(VAL_TERMS, (p) => [vRow('Starter 0.25x TVL', 'BASELINE', p.t1Sta, p.t2Sta), vRow('Intercept Only', 'BASE', p.t1, p.t2)],
+    (ks) => evalVal(mcapComps, cS.coA, cS.coB, asOf, ks),
+    (n, p) => n.t1.huber < p.t1.huber - 1e-5 && n.t1.rmse <= p.t1.rmse + 1e-5 && n.t2.huber < p.t2.huber - 1e-5 && n.t2.rmse <= p.t2.rmse + 1e-5, vRow);
   const oRow = (step, decision, t1, t2) => ({ step, decision, t1_ll: r4(t1.logLoss), t1_auc: r4(t1.auc), t2_ll: r4(t2.logLoss), t2_auc: r4(t2.auc) });
-  const oddAbl = [oRow('Global Token Rate', 'BASE', prevO.t1, prevO.t2)];
-  ODD_TERMS.forEach((t) => {
-    const cand = [...keptO, t.key], nxt = evalOdd(oddsUniverse, oS.uA, oS.uB, asOf, cand);
-    const keep = nxt.t1.logLoss < prevO.t1.logLoss - 1e-5 && nxt.t2.logLoss < prevO.t2.logLoss - 1e-5;
-    oddAbl.push(oRow(`+ ${t.label}`, keep ? 'KEPT' : 'PRUNED', nxt.t1, nxt.t2));
-    if (keep) { keptO = cand; prevO = nxt; }
-  });
+  const oRes = stepGate(ODD_TERMS, (p) => [oRow('Global Token Rate', 'BASE', p.t1, p.t2)],
+    (ks) => evalOdd(oddsUniverse, oS.uA, oS.uB, asOf, ks),
+    (n, p) => n.t1.logLoss < p.t1.logLoss - 1e-5 && n.t2.logLoss < p.t2.logLoss - 1e-5, oRow);
+  const prevV = vRes.prev, prevO = oRes.prev;
   return {
-    valueRetained: keptV, oddsRetained: keptO, valueAblation: valAbl, oddsAblation: oddAbl,
+    valueRetained: vRes.kept, oddsRetained: oRes.kept, valueAblation: vRes.rows, oddsAblation: oRes.rows,
     validation: {
       n_mcap_comps: mcapComps.length, median_date_comps: cS.med, n_odds_universe: oddsUniverse.length, median_date_odds: oS.med,
       cv5_model_rmse: r4(prevV.t1.rmse), cv5_starter_rmse: r4(prevV.t1Sta.rmse), cv5_model_mae: r4(prevV.t1.mae), cv5_model_med_err: r4(prevV.t1.medErr),
@@ -291,14 +288,14 @@ function execChainOf(chains) {
 }
 
 const CAT_PROFILES = [
-  [['perpetual', 'derivative', 'prediction'], 'active', (n, c, ch) => `Post $${c} margin on ${n} (${ch}) and trade liquid pairs.`],
-  [['dex', 'liquidity', 'yield', 'leveraged'], 'active', (n, c, ch) => `LP $${c} into ${n}'s deep stable/core pool on ${ch}.`],
-  [['lend', 'cdp', 'collateral'], 'semi', (n, c, ch) => `Supply $${c} collateral on ${n} (${ch}) at <=20% LTV.`],
+  [['perpetual', 'derivative', 'prediction'], 'active', (n, c, ch) => `Post $${c} USDC margin on ${n} (${ch}) and trade liquid pairs.`],
+  [['dex', 'liquidity', 'yield', 'leveraged'], 'active', (n, c, ch) => `Provide $${c} into ${n}'s deep stable/core pool on ${ch}.`],
+  [['lend', 'cdp', 'collateral'], 'semi', (n, c, ch) => `Supply $${c} USDC collateral on ${n} (${ch}) and borrow <=20% LTV.`],
   [['curator', 'allocator', 'rwa', 'basis', 'stable'], 'passive', (n, c, ch) => `Deposit $${c} into ${n}'s flagship vault/asset on ${ch}.`]
 ];
 function catProfile(p, cap, ch) {
-  const c = (p.category || '').toLowerCase(), h = CAT_PROFILES.find(([ks]) => ks.some((k) => c.includes(k)));
-  return { cadence: h ? h[1] : 'semi', act: h ? h[2](p.name, cap, ch) : `Deposit $${cap} into ${p.name}'s core pool on ${ch}.` };
+  const c = (p.category || '').toLowerCase(), hit = CAT_PROFILES.find(([ks]) => ks.some((k) => c.includes(k)));
+  return hit ? { cadence: hit[1], act: hit[2](p.name, cap, ch) } : { cadence: 'semi', act: `Deposit $${cap} USDC into ${p.name}'s core pool on ${ch}.` };
 }
 
 // Build dated, chain-costed 6-step farm plan with active hours, dilution & $/hr verdict.
@@ -307,17 +304,17 @@ function buildCostedFarmPlan(row, impliedVal, odds, asOf) {
   const cap = ch.gasTx >= 5 ? (row.tvl_usd >= 5e8 ? 1500 : 800) : row.tvl_usd >= 5e8 ? 500 : row.tvl_usd >= 1e8 ? 300 : 150;
   const wks = age === null ? 6 : age < 180 ? 8 : age < 365 ? 6 : 5, days = wks * 7;
   const { cadence, act } = catProfile(row, cap, ch.execChain);
-  const maintTx = cadence === 'active' ? wks : cadence === 'semi' ? Math.ceil(wks / 2) : Math.max(2, Math.floor(wks / 2));
+  const maintTx = cadence === 'active' ? wks : cadence === 'semi' ? Math.ceil(wks / 2) : Math.max(2, wks >> 1);
   const gasTot = r2((3 + maintTx) * ch.gasTx), opp = r2(cap * 0.055 * (days / 365)), totCost = r2(gasTot + opp);
   const maintHrs = r2(maintTx * (cadence === 'active' ? 0.16 : 0.1)), hrs = r2(0.55 + maintHrs);
-  const pool = Math.round(impliedVal * 0.08), fBoost = row.change_7d !== null ? clamp(1 + row.change_7d / 200, 0.85, 1.35) : 1;
-  const flowRisk = row.change_7d !== null && row.change_7d < -15 ? clamp(1 + (row.change_7d + 15) / 75, 0.2, 1) : 1;
+  const pool = Math.round(impliedVal * 0.08), fBoost = row.change_7d > 0 ? clamp(1 + row.change_7d / 200, 1, 1.35) : 1;
+  const outflowRisk = row.change_7d !== null && row.change_7d <= -20;
   const farmers = Math.round(clamp((row.tvl_usd / 1e6) ** 0.42 * 1450 * fBoost, 1800, 140000));
-  const gross = r2(((pool * 0.65) / farmers + (pool * 0.35) * (cap / Math.max(1, row.tvl_usd)) * 2.5) * odds * flowRisk);
-  const netEv = r2(gross - totCost), perHr = r2(netEv / hrs);
-  const verdict = netEv <= 0 ? 'SKIP — COSTS EXCEED EV' : perHr >= 25 && netEv >= 35 && flowRisk >= 0.7 ? 'HIGH-CONVICTION FARM' : perHr >= 10 ? 'POSITIVE $/HR' : 'LOW-GAS ONLY';
+  const eq = (pool * 0.65) / farmers, tvlS = (pool * 0.35) * (cap / Math.max(1, row.tvl_usd)) * 2.5;
+  const gross = r2((eq + tvlS) * odds), netEv = r2(gross - totCost), perHr = r2(netEv / hrs);
+  const verdict = netEv <= 0 ? 'SKIP — COSTS EXCEED EV' : outflowRisk ? 'OUTFLOW CAUTION' : perHr >= 25 && netEv >= 35 ? 'HIGH-CONVICTION FARM' : perHr >= 10 ? 'POSITIVE $/HR' : 'LOW-GAS ONLY';
   const d0 = addDays(baseDate, 0), dMid = addDays(baseDate, days >> 1), dEnd = addDays(baseDate, days);
-  const flowTxt = row.change_7d >= 10 ? `+${row.change_7d.toFixed(1)}% flow raises crowding` : flowRisk < 1 ? `${row.change_7d.toFixed(1)}% outflow (${Math.round(flowRisk * 100)}% risk factor)` : 'steady flow';
+  const flowTxt = row.change_7d >= 10 ? `+${row.change_7d.toFixed(1)}% flow raises crowding` : outflowRisk ? `caution: ${row.change_7d.toFixed(1)}% 7d TVL outflow` : row.change_7d <= -10 ? `${row.change_7d.toFixed(1)}% TVL dip` : 'steady flow';
   const cadTxt = `${cadence === 'active' ? `Log ${maintTx} weekly` : `Run ${maintTx} biweekly`} txs (${d0}..${dEnd})`;
   const steps = [
     `[${d0}] Prep wallet: $${cap} + $${gasTot.toFixed(2)} gas on ${ch.execChain}${ch.n > 1 && ch.gasTx < 1 ? ` (cheapest/${ch.n})` : ''}. Cost: ~$${ch.gasTx.toFixed(2)} gas. Time: 0.15h.`,
@@ -325,8 +322,8 @@ function buildCostedFarmPlan(row, impliedVal, odds, asOf) {
     `[${d0}..${dEnd}] ${cadTxt}; ${flowTxt}. Cost: ~$${r2(maintTx * ch.gasTx).toFixed(2)} gas. Time: ${maintHrs}h.`,
     `[${dMid}] Stop rule: abort if TVL <$${Math.round(row.tvl_usd * 0.7 / 1e6)}M or gas >$${r2(gross * 0.4).toFixed(0)}. Cost: $0.00. Time: 0.05h.`,
     netEv <= 0
-      ? `[${dEnd}] SKIP: gross $${gross.toFixed(2)} - $${totCost.toFixed(2)} cost = $${netEv.toFixed(2)} ($${perHr.toFixed(2)}/hr). Cost: $${opp.toFixed(2)} opp. Time: ${days}d.`
-      : `[${dEnd}] Hold ${days}d; 8% pool $${(pool / 1e6).toFixed(2)}M / ~${farmers.toLocaleString('en-US')}w x ${(odds * 100).toFixed(1)}% = $${gross.toFixed(2)} gross - $${totCost.toFixed(2)} cost = $${netEv.toFixed(2)} (${hrs}h = $${perHr.toFixed(2)}/hr). Cost: $${opp.toFixed(2)} opp. Time: ${days}d.`,
+      ? `[${dEnd}] SKIP: $${gross.toFixed(2)} gross (pool share x ${(odds * 100).toFixed(1)}%) - $${totCost.toFixed(2)} cost = $${netEv.toFixed(2)} ($${perHr.toFixed(2)}/hr). Cost: $${opp.toFixed(2)} opp. Time: ${days}d.`
+      : `[${dEnd}] Hold ${days}d; pool $${(pool / 1e6).toFixed(2)}M ($${eq.toFixed(2)} equal + $${tvlS.toFixed(2)} TVL) x ${(odds * 100).toFixed(1)}% = $${gross.toFixed(2)} gross - $${totCost.toFixed(2)} cost = $${netEv.toFixed(2)} (${hrs}h = $${perHr.toFixed(2)}/hr). Cost: $${opp.toFixed(2)} opp. Time: ${days}d.`,
     `[${dEnd}+] Claim on verified portal (${verdict}), revoke approvals on ${ch.execChain}. Cost: ~$${ch.gasTx.toFixed(2)} gas. Time: 0.10h.`
   ].map((s) => (s.length > 600 ? `${s.slice(0, 596)}...` : s));
   return { exec_chain: ch.execChain, capital_usd: cap, total_gas_usd: gasTot, opp_cost_usd: opp, total_cost_usd: totCost, active_hours: hrs, est_farmers: farmers, gross_ev_usd: gross, net_ev_usd: netEv, net_per_hr: perHr, verdict, steps };
@@ -336,8 +333,8 @@ function buildRadar(snapshot) {
   const part = partitionSnapshot758(snapshot), abl = ablateTwoHoldouts(part.mcapComps, part.oddsUniverse, snapshot.as_of);
   const valMod = fitHeldOutValueModel(part.mcapComps, snapshot.as_of, abl.valueRetained), oddMod = fitPeerTokenRecordOdds(part.oddsUniverse, snapshot.as_of, abl.oddsRetained);
   const cb = {};
-  part.oddsUniverse.forEach((p) => { const c = p.category || 'Other', b = cb[c] || (cb[c] = { t: 0, k: 0, m: [] }); b.t++; if (hasTicker(p)) b.k++; if (p.mcap_usd > 0 && p.tvl_usd > 0) b.m.push(p.mcap_usd / p.tvl_usd); });
-  const catStats = Object.entries(cb).map(([cat, b]) => ({ category: cat, total: b.t, token_rate: r4(b.k / b.t), eb_token_rate: r4(oddMod.catRates[cat] ?? oddMod.globalRate), mcap_comps: b.m.length, median_mult: b.m.length ? r4(median(b.m)) : null, eb_log_adj: r4(valMod.catAdj[cat] || 0) })).sort((a, b) => b.total - a.total || (a.category < b.category ? -1 : 1));
+  part.oddsUniverse.forEach((p) => { const c = catOf(p), b = cb[c] || (cb[c] = { t: 0, k: 0, m: [] }); b.t++; if (hasTicker(p)) b.k++; if (p.mcap_usd > 0 && p.tvl_usd > 0) b.m.push(p.mcap_usd / p.tvl_usd); });
+  const catStats = Object.entries(cb).map(([c, b]) => ({ category: c, total: b.t, token_rate: r4(b.k / b.t), eb_token_rate: r4(oddMod.catRates[c] ?? oddMod.globalRate), mcap_comps: b.m.length, median_mult: b.m.length ? r4(median(b.m)) : null, eb_log_adj: r4(valMod.catAdj[c] || 0) })).sort((a, b) => b.total - a.total || (a.category < b.category ? -1 : 1));
 
   const bySlug = (a, b) => (a.slug < b.slug ? -1 : 1);
   const scored = [
@@ -346,7 +343,7 @@ function buildRadar(snapshot) {
     ...part.early.map((p) => [p, 'early'])
   ].map(([p, tier]) => {
     const age = ageDays(snapshot.as_of, p.listed_at), val = scoreRowValue(p, snapshot.as_of, valMod), odds = r6(scoreRowOdds(p, snapshot.as_of, oddMod));
-    const plan = buildCostedFarmPlan({ name: p.name, category: p.category || 'Other', chains: p.chains, tvl_usd: p.tvl_usd, change_7d: p.change_7d, age_days: age }, val.implied_value_usd, odds, snapshot.as_of);
+    const plan = buildCostedFarmPlan({ name: p.name, category: catOf(p), chains: p.chains, tvl_usd: p.tvl_usd, change_7d: p.change_7d, age_days: age }, val.implied_value_usd, odds, snapshot.as_of);
     return { p, tier, age, sib: hasSibling(p, part.liveRoots), val, odds, plan };
   }).sort((a, b) => b.val.implied_value_usd - a.val.implied_value_usd || bySlug(a.p, b.p));
 
@@ -355,11 +352,12 @@ function buildRadar(snapshot) {
     implied_value_usd: s.val.implied_value_usd, cat_comp_adj: s.val.cat_comp_adj, exec_chain: s.plan.exec_chain,
     farm_net_ev_usd: s.plan.net_ev_usd, farm_per_hr: s.plan.net_per_hr, farm_verdict: s.plan.verdict, farm_steps: s.plan.steps
   }));
-  const liveRows = part.live.filter((p) => p.category !== 'CEX').sort((a, b) => (b.mcap_usd ?? -1) - (a.mcap_usd ?? -1) || b.tvl_usd - a.tvl_usd || bySlug(a, b)).slice(0, 140)
-    .map((p) => ({ slug: p.slug, name: p.name, category: p.category || 'Other', chains: p.chains, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, symbol: p.symbol, mcap_tvl: p.mcap_usd > 0 && p.tvl_usd > 0 ? r4(p.mcap_usd / p.tvl_usd) : null, model_mcap_usd: scoreRowValue(p, snapshot.as_of, valMod).implied_value_usd }));
-  const exclRows = part.excluded.sort((a, b) => b.p.tvl_usd - a.p.tvl_usd || bySlug(a.p, b.p)).slice(0, 80)
-    .map((e) => ({ slug: e.p.slug, name: e.p.name, category: e.p.category || 'Other', chains: e.p.chains, tvl_usd: e.p.tvl_usd, reason: e.reason }));
+  const liveRows = part.live.filter((p) => p.category !== 'CEX').sort((a, b) => (b.mcap_usd ?? -1) - (a.mcap_usd ?? -1) || b.tvl_usd - a.tvl_usd || bySlug(a, b))
+    .map((p) => ({ slug: p.slug, name: p.name, category: catOf(p), chains: p.chains, tvl_usd: p.tvl_usd, mcap_usd: p.mcap_usd, symbol: p.symbol, mcap_tvl: p.mcap_usd > 0 && p.tvl_usd > 0 ? r4(p.mcap_usd / p.tvl_usd) : null, model_mcap_usd: scoreRowValue(p, snapshot.as_of, valMod).implied_value_usd }));
+  const exclRows = part.excluded.sort((a, b) => b.p.tvl_usd - a.p.tvl_usd || bySlug(a.p, b.p))
+    .map((e) => ({ slug: e.p.slug, name: e.p.name, category: catOf(e.p), chains: e.p.chains, tvl_usd: e.p.tvl_usd, reason: e.reason }));
   const pRow = (bucket, arr, rule) => ({ bucket, count: arr.length, tvl_usd: arr.reduce((s, x) => s + (x.tvl_usd ?? x.p.tvl_usd), 0), rule });
+  const rowsOut = board.map(({ farm_steps: _, mcap_usd: _m, gecko_id: _g, symbol: _s, token_status: _t, category: c, ...r }) => ({ ...r, category: c || 'Other' }));
   return {
     board,
     radar: {
@@ -375,8 +373,7 @@ function buildRadar(snapshot) {
       ],
       model: { version: MODEL_VERSION, value_terms: valMod.termKeys, odds_terms: oddMod.termKeys, w1: valMod.w, w2: oddMod.w, global_token_rate: oddMod.globalRate, cat_adj: valMod.catAdj, cat_rates: oddMod.catRates },
       ablation: { value: abl.valueAblation, odds: abl.oddsAblation }, validation: abl.validation, cat_stats: catStats,
-      rows: board.map(({ farm_steps: _, mcap_usd: _m, gecko_id: _g, symbol: _s, token_status: _t, category: c, ...r }) => ({ ...r, category: c || 'Other' })),
-      live: liveRows, excluded: exclRows
+      rows: rowsOut, live: liveRows, excluded: exclRows
     }
   };
 }
