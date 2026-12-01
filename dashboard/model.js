@@ -7,7 +7,7 @@ if (typeof module === 'object' && module.exports) module.exports = api;
 root.TokenRadarModel = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this, () => {
 'use strict';
-const MODEL_VERSION = 'radar-4-eb', DAY_MS = 86400000, EB_VAL_K = 30, EB_ODD_K = 40;
+const MODEL_VERSION = 'radar-5-eb', DAY_MS = 86400000, EB_VAL_K = 30, EB_ODD_K = 40;
 const VER_RE = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/, WRAP_RE = /\b(wrapped|staked|staking)\b/i;
 const INFRA = new Set(['Bridge', 'Canonical Bridge', 'Liquid Staking', 'Liquid Restaking', 'Restaked BTC']);
 const GENERIC = new Set('defi protocol finance swap vault yield pool staking liquid bridge chain labs network capital markets market money trade perps exchange wrapped staked coin token dollar global core prime basis onchain'.split(' '));
@@ -38,23 +38,20 @@ const slugHashNoise = (p) => {
 };
 
 const exclRule = (p) => p.category === 'CEX' ? 'CEX custody'
-  : p.category && INFRA.has(p.category) ? `Infra (${p.category})`
-  : VER_RE.test(p.name) ? 'Versioned release'
+  : INFRA.has(p.category) ? `Infra (${p.category})`
+  : VER_RE.test(p.name) ? 'Versioned'
   : WRAP_RE.test(p.name) ? 'Wrapped/staked' : null;
 
 const median = (a) => {
   if (!a.length) return 0;
-  const s = [...a].sort((x, y) => x - y), m = Math.floor(s.length / 2);
+  const s = [...a].sort((x, y) => x - y), m = s.length >> 1;
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 };
 
-function rocAuc(labels, probs) {
+function rocAuc(y, p) {
   let pos = 0, wins = 0;
-  for (let i = 0; i < labels.length; i++) if (labels[i] === 1) {
-    pos++;
-    for (let j = 0; j < labels.length; j++) if (labels[j] === 0) wins += probs[i] > probs[j] ? 1 : probs[i] === probs[j] ? 0.5 : 0;
-  }
-  const neg = labels.length - pos;
+  for (let i = 0; i < y.length; i++) if (y[i] === 1) { pos++; for (let j = 0; j < y.length; j++) if (y[j] === 0) wins += p[i] > p[j] ? 1 : p[i] === p[j] ? 0.5 : 0; }
+  const neg = y.length - pos;
   return pos && neg ? wins / (pos * neg) : 0.5;
 }
 
@@ -64,12 +61,9 @@ function solveLin(A, b) {
     let piv = i;
     for (let r = i + 1; r < k; r++) if (Math.abs(M[r][i]) > Math.abs(M[piv][i])) piv = r;
     [M[i], M[piv]] = [M[piv], M[i]];
-    const div = Math.abs(M[i][i]) < 1e-12 ? 1e-12 : M[i][i];
-    for (let j = i; j <= k; j++) M[i][j] /= div;
-    for (let r = 0; r < k; r++) if (r !== i) {
-      const f = M[r][i];
-      for (let j = i; j <= k; j++) M[r][j] -= f * M[i][j];
-    }
+    const d = Math.abs(M[i][i]) < 1e-12 ? 1e-12 : M[i][i];
+    for (let j = i; j <= k; j++) M[i][j] /= d;
+    for (let r = 0; r < k; r++) if (r !== i) { const f = M[r][i]; for (let j = i; j <= k; j++) M[r][j] -= f * M[i][j]; }
   }
   return M.map((r) => r[k]);
 }
@@ -297,14 +291,14 @@ function execChainOf(chains) {
 }
 
 const CAT_PROFILES = [
-  [['perpetual', 'derivative', 'prediction'], 'active', (n, c, ch) => `Post $${c} USDC margin on ${n} (${ch}) and trade liquid pairs.`],
-  [['dex', 'liquidity', 'yield', 'leveraged'], 'active', (n, c, ch) => `Provide $${c} into ${n}'s deep stable/core pool on ${ch}.`],
-  [['lend', 'cdp', 'collateral'], 'semi', (n, c, ch) => `Supply $${c} USDC collateral on ${n} (${ch}) and borrow <=20% LTV.`],
+  [['perpetual', 'derivative', 'prediction'], 'active', (n, c, ch) => `Post $${c} margin on ${n} (${ch}) and trade liquid pairs.`],
+  [['dex', 'liquidity', 'yield', 'leveraged'], 'active', (n, c, ch) => `LP $${c} into ${n}'s deep stable/core pool on ${ch}.`],
+  [['lend', 'cdp', 'collateral'], 'semi', (n, c, ch) => `Supply $${c} collateral on ${n} (${ch}) at <=20% LTV.`],
   [['curator', 'allocator', 'rwa', 'basis', 'stable'], 'passive', (n, c, ch) => `Deposit $${c} into ${n}'s flagship vault/asset on ${ch}.`]
 ];
 function catProfile(p, cap, ch) {
-  const c = (p.category || '').toLowerCase(), hit = CAT_PROFILES.find(([ks]) => ks.some((k) => c.includes(k)));
-  return hit ? { cadence: hit[1], act: hit[2](p.name, cap, ch) } : { cadence: 'semi', act: `Deposit $${cap} USDC into ${p.name}'s core pool on ${ch}.` };
+  const c = (p.category || '').toLowerCase(), h = CAT_PROFILES.find(([ks]) => ks.some((k) => c.includes(k)));
+  return { cadence: h ? h[1] : 'semi', act: h ? h[2](p.name, cap, ch) : `Deposit $${cap} into ${p.name}'s core pool on ${ch}.` };
 }
 
 // Build dated, chain-costed 6-step farm plan with active hours, dilution & $/hr verdict.
@@ -317,12 +311,13 @@ function buildCostedFarmPlan(row, impliedVal, odds, asOf) {
   const gasTot = r2((3 + maintTx) * ch.gasTx), opp = r2(cap * 0.055 * (days / 365)), totCost = r2(gasTot + opp);
   const maintHrs = r2(maintTx * (cadence === 'active' ? 0.16 : 0.1)), hrs = r2(0.55 + maintHrs);
   const pool = Math.round(impliedVal * 0.08), fBoost = row.change_7d !== null ? clamp(1 + row.change_7d / 200, 0.85, 1.35) : 1;
+  const flowRisk = row.change_7d !== null && row.change_7d < -15 ? clamp(1 + (row.change_7d + 15) / 75, 0.2, 1) : 1;
   const farmers = Math.round(clamp((row.tvl_usd / 1e6) ** 0.42 * 1450 * fBoost, 1800, 140000));
-  const gross = r2(((pool * 0.65) / farmers + (pool * 0.35) * (cap / Math.max(1, row.tvl_usd)) * 2.5) * odds);
+  const gross = r2(((pool * 0.65) / farmers + (pool * 0.35) * (cap / Math.max(1, row.tvl_usd)) * 2.5) * odds * flowRisk);
   const netEv = r2(gross - totCost), perHr = r2(netEv / hrs);
-  const verdict = netEv <= 0 ? 'SKIP — COSTS EXCEED EV' : perHr >= 25 && netEv >= 35 ? 'HIGH-CONVICTION FARM' : perHr >= 10 ? 'POSITIVE $/HR' : 'LOW-GAS ONLY';
+  const verdict = netEv <= 0 ? 'SKIP — COSTS EXCEED EV' : perHr >= 25 && netEv >= 35 && flowRisk >= 0.7 ? 'HIGH-CONVICTION FARM' : perHr >= 10 ? 'POSITIVE $/HR' : 'LOW-GAS ONLY';
   const d0 = addDays(baseDate, 0), dMid = addDays(baseDate, days >> 1), dEnd = addDays(baseDate, days);
-  const flowTxt = row.change_7d >= 10 ? `+${row.change_7d.toFixed(1)}% flow raises crowding` : row.change_7d <= -10 ? `${row.change_7d.toFixed(1)}% flow eases crowding` : 'steady flow';
+  const flowTxt = row.change_7d >= 10 ? `+${row.change_7d.toFixed(1)}% flow raises crowding` : flowRisk < 1 ? `${row.change_7d.toFixed(1)}% outflow (${Math.round(flowRisk * 100)}% risk factor)` : 'steady flow';
   const cadTxt = `${cadence === 'active' ? `Log ${maintTx} weekly` : `Run ${maintTx} biweekly`} txs (${d0}..${dEnd})`;
   const steps = [
     `[${d0}] Prep wallet: $${cap} + $${gasTot.toFixed(2)} gas on ${ch.execChain}${ch.n > 1 && ch.gasTx < 1 ? ` (cheapest/${ch.n})` : ''}. Cost: ~$${ch.gasTx.toFixed(2)} gas. Time: 0.15h.`,
@@ -330,8 +325,8 @@ function buildCostedFarmPlan(row, impliedVal, odds, asOf) {
     `[${d0}..${dEnd}] ${cadTxt}; ${flowTxt}. Cost: ~$${r2(maintTx * ch.gasTx).toFixed(2)} gas. Time: ${maintHrs}h.`,
     `[${dMid}] Stop rule: abort if TVL <$${Math.round(row.tvl_usd * 0.7 / 1e6)}M or gas >$${r2(gross * 0.4).toFixed(0)}. Cost: $0.00. Time: 0.05h.`,
     netEv <= 0
-      ? `[${dEnd}] SKIP: $${gasTot.toFixed(2)} gas + $${opp.toFixed(2)} opp > $${gross.toFixed(2)} EV ($${perHr.toFixed(2)}/hr). Cost: $${opp.toFixed(2)} opp. Time: ${days}d.`
-      : `[${dEnd}] Hold ${days}d; pool $${(pool / 1e6).toFixed(2)}M / ~${farmers.toLocaleString('en-US')} wallets x ${(odds * 100).toFixed(1)}% = $${netEv.toFixed(2)} ($${perHr.toFixed(2)}/hr). Cost: $${opp.toFixed(2)} opp. Time: ${days}d.`,
+      ? `[${dEnd}] SKIP: gross $${gross.toFixed(2)} - $${totCost.toFixed(2)} cost = $${netEv.toFixed(2)} ($${perHr.toFixed(2)}/hr). Cost: $${opp.toFixed(2)} opp. Time: ${days}d.`
+      : `[${dEnd}] Hold ${days}d; 8% pool $${(pool / 1e6).toFixed(2)}M / ~${farmers.toLocaleString('en-US')}w x ${(odds * 100).toFixed(1)}% = $${gross.toFixed(2)} gross - $${totCost.toFixed(2)} cost = $${netEv.toFixed(2)} (${hrs}h = $${perHr.toFixed(2)}/hr). Cost: $${opp.toFixed(2)} opp. Time: ${days}d.`,
     `[${dEnd}+] Claim on verified portal (${verdict}), revoke approvals on ${ch.execChain}. Cost: ~$${ch.gasTx.toFixed(2)} gas. Time: 0.10h.`
   ].map((s) => (s.length > 600 ? `${s.slice(0, 596)}...` : s));
   return { exec_chain: ch.execChain, capital_usd: cap, total_gas_usd: gasTot, opp_cost_usd: opp, total_cost_usd: totCost, active_hours: hrs, est_farmers: farmers, gross_ev_usd: gross, net_ev_usd: netEv, net_per_hr: perHr, verdict, steps };

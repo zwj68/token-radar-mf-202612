@@ -4,7 +4,7 @@
 [![rank](https://make.fun/badge/token-radar-01/zwj68/token-radar-mf-202612/rank.svg)](https://make.fun/competitions/token-radar-01)
 [![reward](https://make.fun/badge/token-radar-01/zwj68/token-radar-mf-202612/reward.svg)](https://make.fun/competitions/token-radar-01)
 
-Cross-validated empirical Token Launch Radar (`radar-4-eb`) for [make.fun `token-radar-01`](https://make.fun/bounty/token-radar-01).
+Cross-validated empirical Token Launch Radar (`radar-5-eb`) for [make.fun `token-radar-01`](https://make.fun/bounty/token-radar-01).
 
 ## Overview
 

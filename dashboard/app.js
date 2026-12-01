@@ -180,12 +180,12 @@ function render() {
       div('bar-758', ...[[D.watchlist_size, '#15803d'], [D.sub_protocol_size, '#1d4ed8'], [D.early_size, '#b45309'], [D.excluded_size, '#9ca3af'], [D.live_total_all, '#cbd5e1']].map(([n, c]) => el('span', { style: `width:${pct(n)};background:${c}` }))),
       div('legend-758', ...leg([['#15803d', `${D.watchlist_size} Watchlist`], ['#1d4ed8', `${D.sub_protocol_size} Sub >=$50M`], ['#b45309', `${D.early_size} Early <$50M`], ['#9ca3af', `${D.excluded_size} Excl CEX/Bridge/LST/Ver`], ['#cbd5e1', `${D.live_total_all} Live = ${D.total_protocols}`]]))),
     st.tab === 'pre-token' && isDirty() ? el('section', { class: 'slice-bar' },
-      el('b', { text: `Filtered Slice (${list.length} of ${D.board_size})` }),
-      div('slice-stats', sp('', `Med Implied: ${fmtU(med(list.map((r) => r.implied_value_usd)))}`), sp('', `Med $/hr: +$${med(list.map((r) => r.farm_per_hr)).toFixed(0)}/hr`), sp('', `TVL: ${fmtU(list.reduce((s, r) => s + r.tvl_usd, 0))}`), sp('', `High-Conv: ${list.filter((r) => r.farm_verdict.startsWith('HIGH')).length}`))
+      el('b', { text: `Filtered Slice (${list.length}/${D.board_size})` }),
+      div('slice-stats', sp('', `Med Imp: ${fmtU(med(list.map((r) => r.implied_value_usd)))}`), sp('', `Med $/hr: +$${med(list.map((r) => r.farm_per_hr)).toFixed(0)}/hr`), sp('', `TVL: ${fmtU(list.reduce((s, r) => s + r.tvl_usd, 0))}`), sp('', `High-Conv: ${list.filter((r) => r.farm_verdict.startsWith('HIGH')).length}`))
     ) : st.tab === 'pre-token' ? [
       el('section', { class: 'hero' },
-        el('div', null, el('h1', { text: `${D.board_size} Unrecorded-Token Protocols Ranked by Conditional Value` }), el('p', { text: `Protocols record no token in DefiLlama (${D.as_of}). implied_value_usd models conditional MCap; Peer Rate is kept separate.` })),
-        div('kpis', ...[['Radar Board', String(D.board_size), `${D.watchlist_size} WL · ${D.sub_protocol_size} Sub · ${D.early_size} Early`], ['#1 Cond. MCap', fmtU(t1.implied_value_usd), `${t1.name} (${Math.round(t1.token_odds * 100)}%)`], ['5-Fold Med. Err', `${v.cv5_model_med_err.toFixed(2)}x`, `vs 0.25x TVL (${v.cv5_starter_med_err.toFixed(2)}x)`], ['Farm Verdicts', `${hc} High-Conv`, `${sk} Negative-EV Skips`]].map(([k, b, s]) => div('kpi', el('span', { text: k }), el('b', { text: b }), el('small', { text: s }))))),
+        el('div', null, el('h1', { text: `${D.board_size} Unrecorded-Token Protocols Ranked by Conditional Value` }), el('p', { text: `Protocols record no token in DefiLlama (${D.as_of}). implied_value_usd = conditional MCap; Peer Rate is separate.` })),
+        div('kpis', ...[['Radar Board', String(D.board_size), `${D.watchlist_size} WL · ${D.sub_protocol_size} Sub · ${D.early_size} Early`], ['#1 Cond. MCap', fmtU(t1.implied_value_usd), `${t1.name} (${Math.round(t1.token_odds * 100)}%)`], ['5-Fold Med Err', `${v.cv5_model_med_err.toFixed(2)}x`, `vs 0.25x (${v.cv5_starter_med_err.toFixed(2)}x)`], ['Farm Verdicts', `${hc} High-Conv`, `${sk} Negative-EV Skips`]].map(([k, b, s]) => div('kpi', el('span', { text: k }), el('b', { text: b }), el('small', { text: s }))))),
       el('section', { class: 'analytics' },
         div('card',
           div('card-head', el('h2', { text: 'Two-Holdout Ablation Proof (Keep iff BOTH Improve)' }), sp('sub', `Stage 2 AUC ${v.odds_cv5_auc.toFixed(3)} (n=${v.n_odds_universe})`)),
