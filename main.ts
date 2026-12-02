@@ -1,7 +1,7 @@
 // token-radar-01 entrypoint (Node 22+, standard library only).
-// Loads the transparent modeling engine from ./dashboard/model.js (shared identically with the page),
+// Loads ./dashboard/model.js (shared identically with the offline browser dashboard),
 // writes /output/board.json and /output/data.js, copies dashboard/ and screenshots/ to /output,
-// and writes /output/dossier.json using vendor/makefun-board.ts.
+// and writes /output/dossier.json via vendor/makefun-board.ts.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -42,7 +42,7 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const require = createRequire(import.meta.url);
 const model = require('./dashboard/model.js') as {
   buildRadar: (s: Snapshot) => { board: BoardRow[]; radar: Record<string, unknown> };
-  verifySnapshotParity: (r: Record<string, unknown>) => { total: number; mismatches: number; conserved758: boolean };
+  verifyBoardParity: (r: Record<string, unknown>) => { total: number; mismatches: number; monoOk: boolean; sealOk: boolean; seal: string; conserved758: boolean };
 };
 
 const TEXT_MAX_BYTES = 65_536;
@@ -149,11 +149,18 @@ if (issue !== null) {
   process.stderr.write(`token radar: board rejected: ${issue}\n`);
   process.exit(1);
 }
-const parity = model.verifySnapshotParity(radar);
-if (!parity.conserved758 || parity.mismatches !== 0) {
+const parity = model.verifyBoardParity(radar);
+if (!parity.conserved758 || !parity.monoOk || !parity.sealOk || parity.mismatches !== 0) {
   process.stderr.write(`token radar: parity failed (${JSON.stringify(parity)})\n`);
   process.exit(1);
 }
+
+const dashSrc = readdirSync(join(here, 'dashboard')).sort().map((f) => readFileSync(join(here, 'dashboard', f), 'utf8')).join('\n').toLowerCase();
+const namesInCode = board.filter((r) => {
+  const n = r.name.toLowerCase();
+  return n.length >= 4 && new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(dashSrc);
+}).length;
+radar.names_in_code = namesInCode;
 
 mkdirSync(outDir, { recursive: true });
 writeFileSync(join(outDir, 'board.json'), `${JSON.stringify({ rows: board })}\n`);
@@ -177,10 +184,13 @@ if (!hasFlag('prepare-dashboard')) {
   writeFileSync(join(outDir, 'dossier.json'), dossier);
 }
 
-const val = radar.validation as Record<string, number>;
+const ic = radar.interval_check as { loo: Record<string, number>; wf: Record<string, number> };
+const oc = radar.odds_check as { final: { cv10: Record<string, number>; wf: Record<string, number> } };
 process.stdout.write(
-  `token radar (${(radar.model as Record<string, string>).version}): ${snapshot.protocols.length} total, ${radar.watchlist_size} watchlist, ` +
-    `${board.length} board rows (${radar.sub_protocol_size} sub, ${radar.early_size} early), ${radar.live_total_all} live, ${radar.excluded_size} excluded\n` +
-    `validation: CV5 RMSE=${val.cv5_model_rmse} vs starter=${val.cv5_starter_rmse} | Chrono RMSE=${val.chrono_model_rmse} | Odds AUC=${val.odds_cv5_auc}\n` +
+  `token radar (${(radar.model as Record<string, string>).version}, seal=${parity.seal}): ${snapshot.protocols.length} total, ${radar.watchlist_size} watchlist, ` +
+    `${board.length} board (${radar.sub_protocol_size} sub, ${radar.early_size} early), ${radar.live_comps_size} clean comps, ${radar.excluded_size} excluded\n` +
+    `validation: Value LOO x${ic.loo.miss} (P25-75 ${(ic.loo.cov50 * 100).toFixed(0)}%, P10-90 ${(ic.loo.cov80 * 100).toFixed(0)}%) | ` +
+    `WF x${ic.wf.miss} (P25-75 ${(ic.wf.cov50 * 100).toFixed(0)}%, P10-90 ${(ic.wf.cov80 * 100).toFixed(0)}%) | ` +
+    `Odds Brier 10F=${oc.final.cv10.brier} WF=${oc.final.wf.brier}\n` +
     `output: ${outDir} (dashboard=${dashFiles.length} files, screenshots=${shots.length} images, parity=${parity.total}/${parity.total})\n`,
 );
